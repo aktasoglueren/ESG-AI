@@ -5,6 +5,10 @@ import android.content.Intent
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.tts.UtteranceProgressListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
@@ -57,6 +61,58 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
+    private var handsFreeRecognizer: SpeechRecognizer? = null
+    private var handsFreeActive = false
+    private var handsFreeResult: ((String) -> Unit)? = null
+    private var handsFreeStatus: ((String) -> Unit)? = null
+
+    private fun startHandsFreeListening(onResult: (String) -> Unit, onStatus: (String) -> Unit) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { onStatus("Konuşma tanıma hizmeti bulunamadı."); return }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { onStatus("Mikrofon izni gerekiyor."); return }
+        handsFreeActive = true
+        handsFreeResult = onResult
+        handsFreeStatus = onStatus
+        if (handsFreeRecognizer == null) {
+            handsFreeRecognizer = SpeechRecognizer.createSpeechRecognizer(this).also { recognizer ->
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) { handsFreeStatus?.invoke("Dinliyorum…") }
+                    override fun onBeginningOfSpeech() { handsFreeStatus?.invoke("Seni dinliyorum…") }
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() { handsFreeStatus?.invoke("Konuşman algılandı…") }
+                    override fun onError(error: Int) { if (handsFreeActive) Handler(Looper.getMainLooper()).postDelayed({ listenAgain() }, 650) }
+                    override fun onResults(results: Bundle?) {
+                        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        if (handsFreeActive && !spoken.isNullOrBlank()) handsFreeResult?.invoke(spoken)
+                        else if (handsFreeActive) Handler(Looper.getMainLooper()).postDelayed({ listenAgain() }, 400)
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+        }
+        listenAgain()
+    }
+
+    private fun listenAgain() {
+        if (!handsFreeActive) return
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+            }
+            handsFreeRecognizer?.startListening(intent)
+        } catch (_: Exception) { if (handsFreeActive) Handler(Looper.getMainLooper()).postDelayed({ listenAgain() }, 800) }
+    }
+
+    private fun stopHandsFreeListening() {
+        handsFreeActive = false
+        try { handsFreeRecognizer?.cancel() } catch (_: Exception) {}
+        handsFreeStatus?.invoke("Otomatik dinleme kapalı.")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
@@ -67,6 +123,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             ttsReady = true
             tts?.language = Locale("tr", "TR")
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) { Handler(Looper.getMainLooper()).post { if (handsFreeActive) listenAgain() } }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) { Handler(Looper.getMainLooper()).post { if (handsFreeActive) listenAgain() } }
+            })
         }
     }
 
@@ -82,6 +144,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         var status by remember { mutableStateOf("Başlamak için .litertlm model dosyanı seç.") }
         var input by remember { mutableStateOf("") }
         var speakReplies by remember { mutableStateOf(true) }
+        var handsFreeEnabled by remember { mutableStateOf(false) }
         var aiMode by remember { mutableStateOf(prefs.getString("ai_mode", "offline") ?: "offline") }
         var onlineConfigured by remember { mutableStateOf(HybridAiClient.loadConfig(this@MainActivity) != null) }
         var showOnlineSettings by remember { mutableStateOf(false) }
@@ -106,6 +169,52 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             prefs.edit().putString("chat_history", array.toString()).apply()
         }
 
+        fun sendPrompt(rawPrompt: String) {
+            val prompt = rawPrompt.trim()
+            if (prompt.isBlank() || busy) return
+            if (if (aiMode == "offline") !modelReady else !onlineConfigured) {
+                status = if (aiMode == "offline") "Önce yerel modeli yükle." else "Önce çevrimiçi bağlantıyı ayarla."
+                return
+            }
+            val imageForRequest = selectedImage
+            val mimeForRequest = selectedImageMime
+            input = ""
+            selectedImage = null
+            lines.add(ChatLine("Sen", prompt + if (imageForRequest != null) " [Fotoğraf]" else ""))
+            persistHistory()
+            busy = true
+            val replyIndex = lines.size
+            lines.add(ChatLine(assistantName, "Yanıt hazırlanıyor..."))
+            uiScope.launch {
+                var queuedSpeech = false
+                try {
+                    val answer = if (aiMode == "online") {
+                        val config = checkNotNull(HybridAiClient.loadConfig(this@MainActivity))
+                        HybridAiClient.ask(config, prompt, imageForRequest, mimeForRequest)
+                    } else if (imageForRequest != null) {
+                        "Bu yerel model görüntü analizini desteklemiyor. Fotoğraf analizi için çevrimiçi mod kullan."
+                    } else {
+                        withContext(modelDispatcher) {
+                            val output = StringBuilder()
+                            checkNotNull(conversation).sendMessageAsync(prompt).collect { chunk -> output.append(chunk.toString()) }
+                            output.toString()
+                        }
+                    }
+                    lines[replyIndex] = ChatLine(assistantName, answer.ifBlank { "Yanıt alınamadı." })
+                    persistHistory()
+                    if (speakReplies && ttsReady && answer.isNotBlank()) {
+                        queuedSpeech = true
+                        tts?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "esg_ai_reply")
+                    }
+                } catch (error: Exception) {
+                    lines[replyIndex] = ChatLine("Sistem", "Hata: ${error.message ?: "Yanıt alınamadı."}")
+                    persistHistory()
+                } finally {
+                    busy = false
+                    if (handsFreeEnabled && !queuedSpeech) Handler(Looper.getMainLooper()).postDelayed({ if (handsFreeActive) listenAgain() }, 500)
+                }
+            }
+        }
         fun launchSpeech(launcher: androidx.activity.result.ActivityResultLauncher<Intent>) {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -213,6 +322,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             else status = "Sesli giriş için mikrofon izni gerekiyor."
         }
 
+        val handsFreePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                handsFreeEnabled = true
+                startHandsFreeListening({ spoken -> sendPrompt(spoken) }, { message -> status = message })
+            } else {
+                handsFreeEnabled = false
+                status = "Otomatik konuşma için mikrofon izni gerekiyor."
+            }
+        }
+
         MaterialTheme(
             colorScheme = darkColorScheme(
                 primary = Color(0xFFFF650B),
@@ -278,10 +397,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             }
                             Spacer(Modifier.width(8.dp))
                             Text("Sesli yanıt", color = Color.White, fontSize = 12.sp)
-                            Switch(
-                                checked = speakReplies,
-                                onCheckedChange = { speakReplies = it }
-                            )
+                            Switch(checked = speakReplies, onCheckedChange = { speakReplies = it })
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Otomatik dinle ve gönder", color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = handsFreeEnabled, onCheckedChange = { enabled ->
+                                if (enabled) {
+                                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                        handsFreeEnabled = true
+                                        startHandsFreeListening({ spoken -> sendPrompt(spoken) }, { message -> status = message })
+                                    } else handsFreePermission.launch(Manifest.permission.RECORD_AUDIO)
+                                } else { handsFreeEnabled = false; stopHandsFreeListening() }
+                            })
                         }
                     }
                 }
@@ -393,60 +520,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     }
                     Button(
                         enabled = !busy && input.isNotBlank() && (if (aiMode == "offline") modelReady else onlineConfigured),
-                        onClick = {
-                            val prompt = input.trim()
-                            val imageForRequest = selectedImage
-                            val mimeForRequest = selectedImageMime
-                            input = ""
-                            selectedImage = null
-                            lines.add(ChatLine("Sen", prompt + if (imageForRequest != null) " [Fotoğraf]" else ""))
-                            persistHistory()
-                            busy = true
-                            val replyIndex = lines.size
-                            lines.add(ChatLine(assistantName, "Yanıt hazırlanıyor..."))
-                            uiScope.launch {
-                                try {
-                                    val answer = if (aiMode == "online") {
-                                        val config = checkNotNull(HybridAiClient.loadConfig(this@MainActivity))
-                                        HybridAiClient.ask(config, prompt, imageForRequest, mimeForRequest)
-                                    } else if (imageForRequest != null) {
-                                        "Bu yerel model görüntü analizini desteklemiyor. Fotoğraf analizi için Çevrimiçi mod ve görüntü destekleyen model seç."
-                                    } else {
-                                        withContext(modelDispatcher) {
-                                            val output = StringBuilder()
-                                            checkNotNull(conversation)
-                                                .sendMessageAsync(prompt)
-                                                .collect { chunk -> output.append(chunk.toString()) }
-                                            output.toString()
-                                        }
-                                    }
-                                    lines[replyIndex] = ChatLine(
-                                        assistantName,
-                                        answer.ifBlank { "Yanıt alınamadı." }
-                                    )
-                                    persistHistory()
-                                    if (speakReplies && ttsReady && answer.isNotBlank()) {
-                                        tts?.speak(
-                                            answer,
-                                            TextToSpeech.QUEUE_FLUSH,
-                                            null,
-                                            "esg_ai_reply"
-                                        )
-                                    }
-                                } catch (error: Exception) {
-                                    lines[replyIndex] = ChatLine(
-                                        "Sistem",
-                                        "Hata: ${error.message ?: "Yanıt alınamadı."}"
-                                    )
-                                    persistHistory()
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        }
-                    ) {
-                        Text("Gönder")
-                    }
+                        onClick = { sendPrompt(input) }
+                    ) { Text("Gönder") }
                 }
 
                 Row(
@@ -571,6 +646,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         uiScope.cancel()
+        stopHandsFreeListening()
+        handsFreeRecognizer?.destroy()
+        handsFreeRecognizer = null
         tts?.stop()
         tts?.shutdown()
         runBlocking {
