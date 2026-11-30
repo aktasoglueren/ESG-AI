@@ -8,6 +8,7 @@ on:
       - main
       - master
       - feature/hybrid-ai-foundation
+      - feature/hands-free-voice
 
 permissions:
   contents: read
