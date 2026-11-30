@@ -20,6 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,11 +33,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
 import androidx.core.content.ContextCompat
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
@@ -64,6 +67,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var conversation: Conversation? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var assistantSpeakingState by mutableStateOf(false)
 
     private var handsFreeRecognizer: SpeechRecognizer? = null
     private var handsFreeActive = false
@@ -128,10 +132,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             ttsReady = true
             tts?.language = Locale("tr", "TR")
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) { Handler(Looper.getMainLooper()).post { if (handsFreeActive) listenAgain() } }
+                override fun onStart(utteranceId: String?) { assistantSpeakingState = true }
+                override fun onDone(utteranceId: String?) { Handler(Looper.getMainLooper()).post { assistantSpeakingState = false; if (handsFreeActive) listenAgain() } }
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) { Handler(Looper.getMainLooper()).post { if (handsFreeActive) listenAgain() } }
+                override fun onError(utteranceId: String?) { Handler(Looper.getMainLooper()).post { assistantSpeakingState = false; if (handsFreeActive) listenAgain() } }
             })
         }
     }
@@ -172,6 +176,51 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 array.put(JSONObject().put("role", line.role).put("text", line.text))
             }
             prefs.edit().putString("chat_history", array.toString()).apply()
+        }
+
+        LaunchedEffect(Unit) {
+            val savedModel = File(filesDir, "assistant.litertlm")
+            if (savedModel.exists() && savedModel.length() > 0L) {
+                status = "Kayıtlı VOLTARA modeli otomatik yükleniyor…"
+                try {
+                    withContext(modelDispatcher) {
+                        val restoredEngine = Engine(
+                            EngineConfig(
+                                modelPath = savedModel.absolutePath,
+                                backend = Backend.CPU(),
+                                cacheDir = cacheDir.absolutePath
+                            )
+                        )
+                        restoredEngine.initialize()
+                        val historyMessages = lines.mapNotNull { line ->
+                            when (line.role) {
+                                "Sen" -> Message.user(line.text)
+                                assistantName -> Message.model(line.text)
+                                else -> null
+                            }
+                        }
+                        val restoredConversation = restoredEngine.createConversation(
+                            ConversationConfig(
+                                systemInstruction = Contents.of(
+                                    "Senin adın $assistantName. Türkçe konuş. " +
+                                    "Açık, sade ve kısa yanıt ver. Kullanıcıya doğrudan yardımcı ol. " +
+                                    "Bilmediğin bilgiyi uydurma."
+                                ),
+                                initialMessages = historyMessages
+                            )
+                        )
+                        engine = restoredEngine
+                        conversation = restoredConversation
+                    }
+                    modelReady = true
+                    status = "Kayıtlı model hazır. Tekrar seçmene gerek yok."
+                } catch (error: Exception) {
+                    modelReady = false
+                    status = "Kayıtlı model açılamadı: ${error.message ?: "Modeli menüden yeniden seç."}"
+                }
+            } else {
+                status = "İlk kullanımda yerel modeli bir kez seçmen yeterli."
+            }
         }
 
         fun sendPrompt(rawPrompt: String) {
@@ -448,33 +497,39 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
                 Spacer(Modifier.height(2.dp))
 
-                // Compact assistant presence: removes the artificial face and keeps the conversation prominent.
+                val robotTransition = rememberInfiniteTransition(label = "voltaraRobot")
+                val robotGlow by robotTransition.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = if (assistantSpeakingState || handsFreeEnabled) 0.95f else 0.65f,
+                    animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+                    label = "robotGlow"
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 3.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier.size(54.dp)
-                            .background(
-                                Brush.radialGradient(listOf(Color(0xFF8AE7FF), Color(0xFF287CA8), Color(0xFF102B40))),
-                                CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("V", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Black)
-                    }
-                    Spacer(Modifier.width(12.dp))
+                    Image(
+                        painter = painterResource(id = R.drawable.voltara_robot),
+                        contentDescription = "VOLTARA gerçekçi robot avatarı",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(116.dp).clip(RoundedCornerShape(22.dp))
+                            .border(2.dp, Color(0xFF59D9FF).copy(alpha = robotGlow), RoundedCornerShape(22.dp))
+                    )
+                    Spacer(Modifier.width(13.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("VOLTARA", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                        Text("VOLTARA", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                         Text(
-                            when { busy -> "Yanıt hazırlanıyor…"; handsFreeEnabled -> "Dinleme açık"; else -> status },
-                            color = Color(0xFF9BC7D8), fontSize = 11.sp, maxLines = 1
+                            when { assistantSpeakingState -> "Seninle konuşuyorum…"; busy -> "Düşünüyorum…"; handsFreeEnabled -> "Seni dinliyorum…"; else -> "Hazırım, konuşabiliriz." },
+                            color = Color(0xFF9BC7D8), fontSize = 12.sp, maxLines = 2
                         )
-                    }
-                    Surface(color = Color(0xFF123B4D), shape = RoundedCornerShape(50)) {
-                        Text(if (busy) "DÜŞÜNÜYOR" else if (handsFreeEnabled) "DİNLİYOR" else "HAZIR",
-                            color = Color(0xFF71E6D0), fontSize = 9.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Surface(color = Color(0xFF123B4D), shape = RoundedCornerShape(50)) {
+                            Text(
+                                when { assistantSpeakingState -> "KONUŞUYOR"; busy -> "DÜŞÜNÜYOR"; handsFreeEnabled -> "DİNLİYOR"; else -> "HAZIR" },
+                                color = Color(0xFF71E6D0), fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 }
 
