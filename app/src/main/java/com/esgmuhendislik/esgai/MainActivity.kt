@@ -3,6 +3,8 @@ package com.esgmuhendislik.esgai
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Bitmap
+import java.io.ByteArrayOutputStream
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
@@ -141,6 +143,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             mutableStateOf(prefs.getString("assistant_name", "ESG") ?: "ESG")
         }
         var showNameDialog by remember { mutableStateOf(false) }
+        var showQuickMenu by remember { mutableStateOf(false) }
         var modelReady by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
         var status by remember { mutableStateOf("Başlamak için .litertlm model dosyanı seç.") }
@@ -292,6 +295,20 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
         }
 
+        val cameraLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.TakePicturePreview()
+        ) { bitmap ->
+            if (bitmap != null) {
+                val output = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                selectedImage = output.toByteArray()
+                selectedImageMime = "image/jpeg"
+                status = "Kamera görüntüsü eklendi. Mesajınla birlikte analiz edebilirsin."
+            } else {
+                status = "Kamera görüntüsü alınamadı."
+            }
+        }
+
         val imagePicker = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument()
         ) { uri ->
@@ -387,140 +404,77 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Box {
+                    IconButton(onClick = { showQuickMenu = true }) {
+                        Text("☰", color = Color.White, fontSize = 25.sp)
+                    }
+                    DropdownMenu(expanded = showQuickMenu, onDismissRequest = { showQuickMenu = false }) {
+                        DropdownMenuItem(text = { Text("Çevrimdışı mod") }, onClick = {
+                            aiMode = "offline"; prefs.edit().putString("ai_mode", aiMode).apply(); showQuickMenu = false
+                        }, leadingIcon = { Text(if (aiMode == "offline") "●" else "○") })
+                        DropdownMenuItem(text = { Text("Çevrimiçi mod") }, onClick = {
+                            aiMode = "online"; prefs.edit().putString("ai_mode", aiMode).apply(); showQuickMenu = false
+                        }, leadingIcon = { Text(if (aiMode == "online") "●" else "○") })
+                        HorizontalDivider()
+                        DropdownMenuItem(text = { Text(if (modelReady) "Yerel modeli değiştir" else "Yerel model seç") }, onClick = {
+                            modelPicker.launch(arrayOf("*/*")); showQuickMenu = false
+                        })
+                        DropdownMenuItem(text = { Text("Kamerayı aç ve görüntü al") }, onClick = {
+                            cameraLauncher.launch(null); showQuickMenu = false
+                        })
+                        DropdownMenuItem(text = { Text("Galeriden fotoğraf seç") }, onClick = {
+                            imagePicker.launch(arrayOf("image/*")); showQuickMenu = false
+                        })
+                        DropdownMenuItem(text = { Text(if (speakReplies) "Sesli yanıtı kapat" else "Sesli yanıtı aç") }, onClick = {
+                            speakReplies = !speakReplies; showQuickMenu = false
+                        })
+                        DropdownMenuItem(text = { Text(if (handsFreeEnabled) "Otomatik dinlemeyi kapat" else "Otomatik dinlemeyi aç") }, onClick = {
+                            if (handsFreeEnabled) {
+                                handsFreeEnabled = false; stopHandsFreeListening()
+                            } else if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                handsFreeEnabled = true
+                                startHandsFreeListening({ spoken -> sendPrompt(spoken) }, { message -> status = message })
+                            } else handsFreePermission.launch(Manifest.permission.RECORD_AUDIO)
+                            showQuickMenu = false
+                        })
+                        DropdownMenuItem(text = { Text("Bağlantı ayarları") }, onClick = {
+                            showOnlineSettings = true; showQuickMenu = false
+                        })
+                        DropdownMenuItem(text = { Text("Asistan adını değiştir") }, onClick = {
+                            showNameDialog = true; showQuickMenu = false
+                        })
+                    }
+                }
 
-                val pulseTransition = rememberInfiniteTransition(label = "voltaraPulse")
-                val pulse by pulseTransition.animateFloat(
-                    initialValue = 0.94f,
-                    targetValue = 1.06f,
-                    animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
-                    label = "voltaraGlow"
-                )
+                Spacer(Modifier.height(2.dp))
 
-                Card(
-                    shape = RoundedCornerShape(26.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF081827)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                // Compact assistant presence: removes the artificial face and keeps the conversation prominent.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color(0xFF102D45), Color(0xFF071522))))
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    Box(
+                        modifier = Modifier.size(54.dp)
+                            .background(
+                                Brush.radialGradient(listOf(Color(0xFF8AE7FF), Color(0xFF287CA8), Color(0xFF102B40))),
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("VOLTARA", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
-                                Text("KİŞİSEL YAPAY ZEKÂ ASİSTANIN", color = Color(0xFF73D9FF), fontSize = 9.sp, letterSpacing = 1.4.sp)
-                            }
-                            Surface(color = Color(0xFF123B4D), shape = RoundedCornerShape(50)) {
-                                Text(
-                                    if (busy) "● DÜŞÜNÜYOR" else if (handsFreeEnabled) "● DİNLİYOR" else "● HAZIR",
-                                    color = Color(0xFF71E6D0), fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Box(
-                            modifier = Modifier.size((184 * pulse).dp)
-                                .background(
-                                    Brush.radialGradient(listOf(Color(0x8842CFFF), Color(0x33318CFF), Color.Transparent)),
-                                    CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                Modifier.size(142.dp)
-                                    .background(Brush.verticalGradient(listOf(Color(0xFF1C5474), Color(0xFF0B2036))), CircleShape)
-                                    .padding(9.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    Modifier.size(112.dp, 128.dp)
-                                        .background(Brush.verticalGradient(listOf(Color(0xFFE4C9B9), Color(0xFF9CB6C6))), RoundedCornerShape(58.dp, 58.dp, 46.dp, 46.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(27.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Box(Modifier.size(8.dp, 12.dp).background(Color(0xFF102A3B), CircleShape))
-                                            Box(Modifier.size(8.dp, 12.dp).background(Color(0xFF102A3B), CircleShape))
-                                        }
-                                        Spacer(Modifier.height(19.dp))
-                                        Box(
-                                            Modifier.width(23.dp).height(if (busy) 12.dp else 5.dp)
-                                                .background(Color(0xFF713D48), RoundedCornerShape(50))
-                                        )
-                                    }
-                                }
-                                Box(Modifier.size(150.dp).background(Color.Transparent, CircleShape))
-                            }
-                        }
+                        Text("V", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Black)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("VOLTARA", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                         Text(
-                            when { busy -> "Yanıtını hazırlıyorum"; handsFreeEnabled -> "Seni dinliyorum"; else -> "Seninle konuşmaya hazırım" },
-                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                            when { busy -> "Yanıt hazırlanıyor…"; handsFreeEnabled -> "Dinleme açık"; else -> status },
+                            color = Color(0xFF9BC7D8), fontSize = 11.sp, maxLines = 1
                         )
-                        Text("Mikrofonu aç, VOLTARA ile konuşmaya başla", color = Color(0xFF9CB7C9), fontSize = 11.sp)
                     }
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Card(shape = RoundedCornerShape(20.dp), elevation = CardDefaults.cardElevation(defaultElevation = 5.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF102B40))) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        Text(status, color = Color.White, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = { modelPicker.launch(arrayOf("*/*")) }) {
-                                Text(if (modelReady) "Modeli değiştir" else "Model seç")
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text("Sesli yanıt", color = Color.White, fontSize = 12.sp)
-                            Switch(checked = speakReplies, onCheckedChange = { speakReplies = it })
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Otomatik dinle ve gönder", color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            Switch(checked = handsFreeEnabled, onCheckedChange = { enabled ->
-                                if (enabled) {
-                                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                        handsFreeEnabled = true
-                                        startHandsFreeListening({ spoken -> sendPrompt(spoken) }, { message -> status = message })
-                                    } else handsFreePermission.launch(Manifest.permission.RECORD_AUDIO)
-                                } else { handsFreeEnabled = false; stopHandsFreeListening() }
-                            })
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF102B40))) {
-                    Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                        Text("Yapay zekâ modu", color = Color.White, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { aiMode = "offline"; prefs.edit().putString("ai_mode", aiMode).apply() },
-                                colors = ButtonDefaults.buttonColors(containerColor = if (aiMode == "offline") Color(0xFFFF650B) else Color(0xFF29465A)),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Çevrimdışı") }
-                            Button(
-                                onClick = { aiMode = "online"; prefs.edit().putString("ai_mode", aiMode).apply() },
-                                colors = ButtonDefaults.buttonColors(containerColor = if (aiMode == "online") Color(0xFFFF650B) else Color(0xFF29465A)),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Çevrimiçi") }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                if (aiMode == "offline") { if (modelReady) "Yerel model hazır" else "Yerel model seçilmedi" }
-                                else { if (onlineConfigured) "Çevrimiçi bağlantı ayarlı" else "API bağlantısı ayarlanmalı" },
-                                color = Color.LightGray, modifier = Modifier.weight(1f), fontSize = 12.sp
-                            )
-                            TextButton(onClick = { showOnlineSettings = true }) {
-                                Text("Bağlantı ayarları", color = Color(0xFFFF9A55))
-                            }
-                        }
+                    Surface(color = Color(0xFF123B4D), shape = RoundedCornerShape(50)) {
+                        Text(if (busy) "DÜŞÜNÜYOR" else if (handsFreeEnabled) "DİNLİYOR" else "HAZIR",
+                            color = Color(0xFF71E6D0), fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp))
                     }
                 }
 
@@ -582,7 +536,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         maxLines = 4
                     )
                     Spacer(Modifier.width(6.dp))
-                    IconButton(onClick = { imagePicker.launch(arrayOf("image/*")) }) {
+                    IconButton(onClick = { cameraLauncher.launch(null) }) {
                         Text("📷", fontSize = 22.sp)
                     }
                     IconButton(onClick = {
