@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.core.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -382,6 +384,84 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     }
                     TextButton(onClick = { showNameDialog = true }) {
                         Text("Asistan: $assistantName", color = Color.White)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                val pulseTransition = rememberInfiniteTransition(label = "voltaraPulse")
+                val pulse by pulseTransition.animateFloat(
+                    initialValue = 0.94f,
+                    targetValue = 1.06f,
+                    animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
+                    label = "voltaraGlow"
+                )
+
+                Card(
+                    shape = RoundedCornerShape(26.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF081827)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .background(Brush.verticalGradient(listOf(Color(0xFF102D45), Color(0xFF071522))))
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("VOLTARA", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
+                                Text("KİŞİSEL YAPAY ZEKÂ ASİSTANIN", color = Color(0xFF73D9FF), fontSize = 9.sp, letterSpacing = 1.4.sp)
+                            }
+                            Surface(color = Color(0xFF123B4D), shape = RoundedCornerShape(50)) {
+                                Text(
+                                    if (busy) "● DÜŞÜNÜYOR" else if (handsFreeEnabled) "● DİNLİYOR" else "● HAZIR",
+                                    color = Color(0xFF71E6D0), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier.size((184 * pulse).dp)
+                                .background(
+                                    Brush.radialGradient(listOf(Color(0x8842CFFF), Color(0x33318CFF), Color.Transparent)),
+                                    CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                Modifier.size(142.dp)
+                                    .background(Brush.verticalGradient(listOf(Color(0xFF1C5474), Color(0xFF0B2036))), CircleShape)
+                                    .padding(9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    Modifier.size(112.dp, 128.dp)
+                                        .background(Brush.verticalGradient(listOf(Color(0xFFE4C9B9), Color(0xFF9CB6C6))), RoundedCornerShape(58.dp, 58.dp, 46.dp, 46.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(27.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Box(Modifier.size(8.dp, 12.dp).background(Color(0xFF102A3B), CircleShape))
+                                            Box(Modifier.size(8.dp, 12.dp).background(Color(0xFF102A3B), CircleShape))
+                                        }
+                                        Spacer(Modifier.height(19.dp))
+                                        Box(
+                                            Modifier.width(23.dp).height(if (busy) 12.dp else 5.dp)
+                                                .background(Color(0xFF713D48), RoundedCornerShape(50))
+                                        )
+                                    }
+                                }
+                                Box(Modifier.size(150.dp).background(Color.Transparent, CircleShape))
+                            }
+                        }
+                        Text(
+                            when { busy -> "Yanıtını hazırlıyorum"; handsFreeEnabled -> "Seni dinliyorum"; else -> "Seninle konuşmaya hazırım" },
+                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                        )
+                        Text("Mikrofonu aç, VOLTARA ile konuşmaya başla", color = Color(0xFF9CB7C9), fontSize = 11.sp)
                     }
                 }
 
